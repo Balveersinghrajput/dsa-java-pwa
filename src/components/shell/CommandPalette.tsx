@@ -18,17 +18,31 @@ const kindIcon: Record<SearchHit["kind"], ReactNode> = {
   page: <Compass className="h-4 w-4" />,
 };
 
+const inCodeEditor = (t: EventTarget | null) => t instanceof Element && !!t.closest(".monaco-editor");
+
+/** True when a key press is going into something you type in, so shortcuts must not steal it. */
+function isTyping(t: EventTarget | null) {
+  if (!(t instanceof Element)) return false;
+  if (t instanceof HTMLElement && t.isContentEditable) return true;
+  // Monaco's newer input (EditContext) is a plain div, so check the editor container too.
+  return !!t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="combobox"], .monaco-editor');
+}
+
 export function PaletteProvider({ children }: { children: ReactNode }) {
   const [isOpen, setOpen] = useState(false);
   const open = useCallback(() => setOpen(true), []);
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (e.defaultPrevented || e.isComposing) return;
+      const inEditor = inCodeEditor(e.target);
+      // Ctrl/⌘+K opens search, except in the code editor, which uses Ctrl+K chords itself.
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !inEditor) {
         e.preventDefault();
         setOpen((o) => !o);
       }
-      if (e.key === "/" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !(e.target as HTMLElement)?.isContentEditable) {
+      // "/" opens search only when you're not typing somewhere (text boxes, notes, the code editor).
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target)) {
         e.preventDefault();
         setOpen(true);
       }
