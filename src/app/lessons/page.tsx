@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpenText, Bookmark, Check, ChevronDown, Clock, Lock, Search } from "lucide-react";
+import { BookOpenText, Bookmark, Check, Clock, Lock, Search } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { phases, plan, type PlanDay } from "@/data/curriculum";
 import { fmtShort, fmtMinutes } from "@/lib/schedule";
@@ -54,6 +54,17 @@ function LessonsInner() {
     chipBar.current?.querySelector<HTMLElement>("[aria-pressed='true']")?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
   }, [phase]);
 
+  // Start around today's lesson's page and render 24 cards at a time (152 at once was slow).
+  const [limit, setLimit] = useState(() => Math.max(24, Math.ceil(d.focus / 24) * 24));
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    setLimit(24); // a new search/filter starts from the top
+  }, [q, phase, status]);
+
   const list = useMemo(() => {
     const query = q.trim().toLowerCase();
     return plan.filter((x) => {
@@ -67,32 +78,7 @@ function LessonsInner() {
     });
   }, [q, phase, status, d.done, d.today, plan.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // "All phases" view: lessons grouped by phase. The current phase starts open; a search or
-  // status filter opens every phase with matches. Tapping a phase header flips it.
-  const groups = useMemo(() => {
-    const out: { id: number; days: PlanDay[] }[] = [];
-    for (const x of list) {
-      const last = out.at(-1);
-      if (last && last.id === x.phase.id) last.days.push(x);
-      else out.push({ id: x.phase.id, days: [x] });
-    }
-    return out;
-  }, [list]);
   const currentPhase = plan[d.focus - 1]?.phase.id;
-  const filtering = q.trim() !== "" || status !== "all";
-  const openByDefault = (id: number) => filtering || id === currentPhase;
-  const [flipped, setFlipped] = useState<Set<number>>(new Set());
-  useEffect(() => setFlipped(new Set()), [q, status, phase]);
-  const isOpen = (id: number) => openByDefault(id) !== flipped.has(id);
-  const flip = (id: number) =>
-    setFlipped((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const allOpen = groups.every((g) => isOpen(g.id));
-  const setAll = (open: boolean) => setFlipped(new Set(groups.filter((g) => openByDefault(g.id) !== open).map((g) => g.id)));
 
   const card = (x: PlanDay, k: number) => <LessonCard key={x.day} x={x} k={k} d={d} marked={state.bookmarks.includes(`lesson:${x.day}`)} onBookmark={() => toggleBookmark(`lesson:${x.day}`)} />;
   const selected = phase === "all" ? undefined : statOf(phase);
@@ -136,37 +122,13 @@ function LessonsInner() {
 
       {list.length === 0 ? (
         <div className="mt-6"><EmptyState icon={<BookOpenText className="h-5 w-5" />} title="No lessons match" text="Try a different search, status or phase." /></div>
-      ) : phase !== "all" ? (
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{list.map(card)}</div>
       ) : (
-        <div className="mt-4 space-y-3">
-          {groups.length > 1 && (
-            <div className="flex justify-end">
-              <button onClick={() => setAll(!allOpen)} className="press rounded-lg px-2.5 py-1 text-[12.5px] font-semibold text-primary hover:bg-primary-soft">{allOpen ? "Collapse all" : "Expand all"}</button>
-            </div>
-          )}
-          {groups.map((g) => {
-            const x = statOf(g.id);
-            if (!x) return null;
-            const open = isOpen(g.id);
-            return (
-              <section key={g.id} className="[contain-intrinsic-size:auto_480px] [content-visibility:auto]">
-                <button onClick={() => flip(g.id)} aria-expanded={open} className={`press flex w-full items-center gap-3 p-3.5 text-left ${cardCls} hover:border-primary-faint`} style={{ borderLeft: `4px solid ${x.p.colour}` }}>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-bold text-ink"><span className="text-muted">Phase {x.p.id} · </span>{x.p.title}</p>
-                    <p className="text-[12.5px] text-muted">
-                      Days {x.first}–{x.last} · {filtering ? `${g.days.length} matching · ` : ""}{x.done}/{x.total} done
-                      {x.p.id === currentPhase && <span className="ml-2 rounded bg-primary px-1.5 py-0.5 align-middle text-[10px] font-bold whitespace-nowrap text-white">YOU ARE HERE</span>}
-                    </p>
-                  </div>
-                  <div className="hidden h-1.5 w-24 overflow-hidden rounded-full bg-surface-2 sm:block"><div className="h-full rounded-full bg-primary" style={{ width: `${(x.done / x.total) * 100}%` }} /></div>
-                  <ChevronDown className={`h-4 w-4 flex-none text-muted transition-transform ${open ? "rotate-180" : ""}`} />
-                </button>
-                {open && <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{g.days.map(card)}</div>}
-              </section>
-            );
-          })}
-        </div>
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{list.slice(0, limit).map(card)}</div>
+      )}
+      {list.length > limit && (
+        <button onClick={() => setLimit((n) => n + 24)} className="press mt-4 w-full rounded-xl border border-dashed border-line py-3 text-[13.5px] font-semibold text-primary hover:border-primary-faint hover:bg-primary-soft/40">
+          Show {Math.min(24, list.length - limit)} more lessons ({list.length - limit} remaining)
+        </button>
       )}
     </div>
   );
