@@ -24,8 +24,10 @@ async function handleGET() {
 }
 
 /**
- * Saves progress. Last change wins: if the server already holds a newer copy
- * (made on another device) it is returned with 409 and the client adopts it.
+ * Saves progress.
+ * The app sends `baseUpdatedAt`: the server version its changes are based on. If another
+ * device saved since then, nothing is overwritten: the current copy comes back with 409,
+ * the app merges both and saves again. (Older app versions without it: last change wins.)
  */
 async function handlePUT(req: Request) {
   if (!sameOrigin(req)) return json({ error: "Bad origin." }, 403);
@@ -36,16 +38,22 @@ async function handlePUT(req: Request) {
 
   const len = Number(req.headers.get("content-length") || 0);
   if (len > MAX_BYTES) return json({ error: "Progress is too large to sync." }, 413);
-  const b = await body<{ state: Record<string, unknown>; updatedAt: number }>(req);
+  const b = await body<{ state: Record<string, unknown>; updatedAt: number; baseUpdatedAt?: number }>(req);
   const updatedAt = Number(b?.updatedAt);
   if (!b?.state || typeof b.state !== "object" || Array.isArray(b.state) || !Number.isFinite(updatedAt) || updatedAt <= 0) {
     return json({ error: "Invalid progress." }, 400);
   }
   if (JSON.stringify(b.state).length > MAX_BYTES) return json({ error: "Progress is too large to sync." }, 413);
+  const baseUpdatedAt = b.baseUpdatedAt === undefined ? null : Number(b.baseUpdatedAt);
+  if (baseUpdatedAt !== null && !Number.isFinite(baseUpdatedAt)) return json({ error: "Invalid progress." }, 400);
 
   let conflict: StoredProgress | null = null;
   const saved = await kvUpdate<StoredProgress>(progressKey(u.uid), () => ({ state: null, updatedAt: 0, savedAt: 0 }), (cur) => {
-    if (cur.state && cur.updatedAt > updatedAt) {
+    const stale =
+      baseUpdatedAt !== null
+        ? !!cur.state && cur.updatedAt !== baseUpdatedAt // someone saved since this device last synced
+        : !!cur.state && cur.updatedAt > updatedAt; // older app versions: last change wins
+    if (stale) {
       conflict = cur;
       return cur;
     }

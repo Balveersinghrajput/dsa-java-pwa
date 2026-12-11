@@ -176,8 +176,22 @@ describe("progress sync API", () => {
     expect((await (await GET()).json()).state.doneDays).toEqual([1, 2]);
   });
 
+  it("never overwrites another device's save: the app must merge first", async () => {
+    const { GET, PUT } = await route();
+    // Phone saves first (nothing on the server yet: base 0).
+    expect((await PUT(put({ state: { doneDays: [1] }, updatedAt: 100, baseUpdatedAt: 0 }))).status).toBe(200);
+    // Laptop, also based on "nothing", tries to save even with a later time: refused, gets the phone's copy.
+    const clash = await PUT(put({ state: { doneDays: [], notes: { x: 1 } }, updatedAt: 500, baseUpdatedAt: 0 }));
+    expect(clash.status).toBe(409);
+    expect(await clash.json()).toMatchObject({ state: { doneDays: [1] }, updatedAt: 100 });
+    // After merging on top of the phone's copy (base 100), the save goes through.
+    expect((await PUT(put({ state: { doneDays: [1], notes: { x: 1 } }, updatedAt: 501, baseUpdatedAt: 100 }))).status).toBe(200);
+    expect(await (await GET()).json()).toMatchObject({ state: { doneDays: [1], notes: { x: 1 } }, updatedAt: 501 });
+  });
+
   it("validates input", async () => {
     const { PUT } = await route();
+    expect((await PUT(put({ state: {}, updatedAt: 1, baseUpdatedAt: "x" }))).status).toBe(400);
     expect((await PUT(put({ state: [1], updatedAt: 1 }))).status).toBe(400);
     expect((await PUT(put({ state: {}, updatedAt: -1 }))).status).toBe(400);
     expect((await PUT(put({ state: { big: "x".repeat(1_000_000) }, updatedAt: 1 }))).status).toBe(413);

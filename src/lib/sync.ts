@@ -2,15 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import { refreshSession } from "./api";
+import { idbGet, idbSet } from "./db";
+import { mergeStates, sameState } from "./merge";
 import type { AppState } from "@/types";
 
 /**
  * Keeps progress in sync with the server so it follows you to every device.
  *
  *  - The device keeps working offline (IndexedDB is still the first copy).
- *  - Every local change stamps `changedAt`; changes are pushed ~1.5 s later.
- *  - On load, on focus and when coming back online the server copy is pulled;
- *    whichever copy changed last wins.
+ *  - Changes are pushed ~1.5 s later; the server copy is pulled on load, on focus
+ *    and when coming back online.
+ *  - Each device remembers the last server copy it agreed with (the "base"). When both
+ *    this device and another one changed things, the two are MERGED (see merge.ts),
+ *    so work done on either device is kept. Saving tells the server which copy the
+ *    changes are based on; if someone saved in between, we merge again first.
  */
 export type SyncStatus = "idle" | "syncing" | "synced" | "offline" | "signed-out" | "error";
 
@@ -21,6 +26,7 @@ const PUBLIC = ["/login", "/forgot", "/reset", "/signup"];
 let currentUid = "admin";
 export const setSyncUser = (uid: string) => (currentUid = uid);
 const metaKey = () => (currentUid === "admin" ? META : `${META}:${currentUid}`);
+const baseKey = () => (currentUid === "admin" ? "sync-base" : `sync-base:${currentUid}`);
 
 export const readChangedAt = () => Number(globalThis.localStorage?.getItem(metaKey()) || 0);
 export const writeChangedAt = (t: number) => {
@@ -42,73 +48,130 @@ interface Remote {
   state: AppState | null;
   updatedAt: number;
 }
+/** The last server copy this device agreed with. */
+interface Base {
+  state: AppState;
+  updatedAt: number;
+}
+class SignedOut extends Error {}
 
 export function useServerSync(state: AppState | null, changedAt: React.RefObject<number>, adopt: (s: unknown, at: number) => void) {
   const [status, setStatus] = useState<SyncStatus>("idle");
   const [lastSynced, setLastSynced] = useState<number | null>(null);
-  const pushedAt = useRef(0); // changedAt value last confirmed by the server
   const ready = useRef(false); // first pull finished
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(state);
   latest.current = state;
+  const base = useRef<Base | null>(null);
+  const baseLoaded = useRef(false);
+  const chain = useRef<Promise<void>>(Promise.resolve()); // one sync job at a time
 
   const enabled = () => typeof location !== "undefined" && !PUBLIC.includes(location.pathname);
 
-  const push = async () => {
-    const s = latest.current;
-    const at = changedAt.current;
-    if (!s || !at || at <= pushedAt.current || !enabled()) return;
-    if (!navigator.onLine) return setStatus("offline");
-    setStatus("syncing");
+  const loadBase = async () => {
+    if (baseLoaded.current) return;
+    baseLoaded.current = true;
     try {
-      const res = await call("/api/progress", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ state: s, updatedAt: at }) });
-      if (res.status === 409) {
-        const r = (await res.json()) as Remote;
-        if (r.state) adopt(r.state, r.updatedAt);
-        pushedAt.current = r.updatedAt;
-      } else if (res.status === 401) return setStatus("signed-out");
-      else if (!res.ok) throw new Error(String(res.status));
-      else pushedAt.current = Math.max(pushedAt.current, at);
-      setStatus("synced");
-      setLastSynced(Date.now());
+      base.current = (await idbGet<Base>(baseKey())) ?? null;
     } catch {
-      setStatus(navigator.onLine ? "error" : "offline");
+      base.current = null;
+    }
+  };
+  const saveBase = (b: Base) => {
+    base.current = b;
+    void idbSet(baseKey(), b).catch(() => {});
+  };
+
+  /** Saves `s` as the next version after the server copy we know. Returns the newer server copy on conflict. */
+  const upload = async (s: AppState, at: number): Promise<Remote | null> => {
+    const baseAt = base.current?.updatedAt ?? 0;
+    const updatedAt = Math.max(at, baseAt + 1);
+    const res = await call("/api/progress", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ state: s, updatedAt, baseUpdatedAt: baseAt }) });
+    if (res.status === 409) return (await res.json()) as Remote;
+    if (res.status === 401) throw new SignedOut();
+    if (!res.ok) throw new Error(String(res.status));
+    const r = (await res.json().catch(() => ({}))) as { updatedAt?: number };
+    saveBase({ state: s, updatedAt: r.updatedAt ?? updatedAt });
+    return null;
+  };
+
+  /** Both sides changed: merge them, show the result here, and save it (merging again if someone saved meanwhile). */
+  const reconcile = async (remote: Remote) => {
+    let local = latest.current;
+    for (let i = 0; i < 4 && local; i++) {
+      if (!remote.state) {
+        const again = await upload(local, Math.max(changedAt.current, Date.now()));
+        if (!again) return;
+        remote = again;
+        continue;
+      }
+      const merged = mergeStates(base.current?.state ?? null, local, remote.state, changedAt.current >= remote.updatedAt);
+      saveBase({ state: remote.state, updatedAt: remote.updatedAt }); // the server copy is now the common starting point
+      const at = Math.max(Date.now(), remote.updatedAt + 1);
+      if (!sameState(merged, local)) adopt(merged, at);
+      if (sameState(merged, remote.state)) return; // the server already has everything
+      const again = await upload(merged, at);
+      if (!again) return;
+      local = merged;
+      remote = again;
     }
   };
 
-  const pulling = useRef(false);
-  const pull = async () => {
-    if (!enabled() || pulling.current) return;
-    pulling.current = true;
-    try {
-      await pullOnce();
-    } finally {
-      pulling.current = false;
-    }
+  /** Runs sync jobs one after another and keeps the status line honest. */
+  const run = (job: () => Promise<void>) => {
+    chain.current = chain.current.then(async () => {
+      if (!enabled()) return;
+      if (!navigator.onLine) return setStatus("offline");
+      setStatus("syncing");
+      try {
+        await job();
+        setStatus("synced");
+        setLastSynced(Date.now());
+      } catch (e) {
+        setStatus(e instanceof SignedOut ? "signed-out" : navigator.onLine ? "error" : "offline");
+      }
+    });
+    return chain.current;
   };
-  const pullOnce = async () => {
-    if (!navigator.onLine) return setStatus("offline");
-    setStatus("syncing");
-    try {
+
+  const pull = () =>
+    run(async () => {
+      await loadBase();
       const res = await call("/api/progress");
-      if (res.status === 401) return setStatus("signed-out");
+      if (res.status === 401) throw new SignedOut();
       if (!res.ok) throw new Error(String(res.status));
-      const r = (await res.json()) as Remote;
+      const remote = (await res.json()) as Remote;
       ready.current = true;
-      if (r.state && r.updatedAt > changedAt.current) {
-        adopt(r.state, r.updatedAt); // another device changed it more recently
-        pushedAt.current = r.updatedAt;
-      } else if (changedAt.current > r.updatedAt || (!r.state && latest.current)) {
-        if (!changedAt.current) changedAt.current = Date.now(); // first upload from this device
-        await push();
-        return;
-      } else pushedAt.current = r.updatedAt;
-      setStatus("synced");
-      setLastSynced(Date.now());
-    } catch {
-      setStatus(navigator.onLine ? "error" : "offline");
-    }
-  };
+      const local = latest.current;
+      if (!local) return;
+      const b = base.current;
+      if (!remote.state) {
+        // Nothing on the server yet: this device's copy becomes the first one.
+        const conflict = await upload(local, Math.max(changedAt.current, Date.now()));
+        if (conflict) await reconcile(conflict);
+      } else if (sameState(local, remote.state)) {
+        if (!b || b.updatedAt !== remote.updatedAt) saveBase({ state: remote.state, updatedAt: remote.updatedAt });
+      } else if (b && b.updatedAt === remote.updatedAt) {
+        // Only this device changed since the last sync.
+        const conflict = await upload(local, changedAt.current);
+        if (conflict) await reconcile(conflict);
+      } else if (b ? sameState(local, b.state) : !changedAt.current) {
+        // Only the other device changed (or this device is new and hasn't changed anything).
+        adopt(remote.state, remote.updatedAt);
+        saveBase({ state: remote.state, updatedAt: remote.updatedAt });
+      } else {
+        await reconcile(remote); // both changed: merge
+      }
+    });
+
+  const push = () =>
+    run(async () => {
+      await loadBase();
+      const s = latest.current;
+      if (!s || (base.current && sameState(s, base.current.state))) return; // already on the server
+      const conflict = await upload(s, changedAt.current);
+      if (conflict) await reconcile(conflict);
+    });
 
   // First pull once local state has loaded.
   const loaded = state !== null;
@@ -121,7 +184,6 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
   useEffect(() => {
     if (!state) return;
     if (!ready.current) return void pull(); // first pull hasn't succeeded yet (e.g. was offline)
-    if (changedAt.current <= pushedAt.current) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void push(), 1500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,14 +197,12 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
     };
     const flush = () => {
       const s = latest.current;
-      const at = changedAt.current;
-      if (!s || !ready.current || at <= pushedAt.current || !enabled()) return;
-      const body = JSON.stringify({ state: s, updatedAt: at });
+      if (!s || !ready.current || !enabled() || (base.current && sameState(s, base.current.state))) return;
+      const baseAt = base.current?.updatedAt ?? 0;
+      const body = JSON.stringify({ state: s, updatedAt: Math.max(changedAt.current, baseAt + 1), baseUpdatedAt: baseAt });
       // keepalive lets the request finish after the page is gone (limited to 64 KB).
-      if (body.length < 60_000) {
-        fetch("/api/progress", { method: "PUT", headers: { "content-type": "application/json" }, body, keepalive: true, credentials: "same-origin" }).catch(() => {});
-        pushedAt.current = at;
-      }
+      // If another device saved meanwhile the server refuses it, and the next visit merges.
+      if (body.length < 60_000) fetch("/api/progress", { method: "PUT", headers: { "content-type": "application/json" }, body, keepalive: true, credentials: "same-origin" }).catch(() => {});
     };
     const onOnline = () => void pull();
     document.addEventListener("visibilitychange", onVis);
