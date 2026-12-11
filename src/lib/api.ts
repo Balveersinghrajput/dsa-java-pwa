@@ -39,3 +39,45 @@ export async function apiJson<T = Record<string, unknown>>(url: string, data?: u
   if (!res.ok) throw new Error((json as { error?: string }).error ?? `Request failed (${res.status})`);
   return json as T;
 }
+
+/** The signed-in account, as /api/auth/me returns it. */
+export interface Me {
+  id: string;
+  role: "admin" | "user";
+  name: string;
+  email: string;
+  accessExpires: number;
+  sessionExpires: number | null;
+  since: number | null;
+}
+
+let meReq: Promise<{ status: number; me: Me | null }> | null = null;
+
+/**
+ * One /api/auth/me request per page load, shared by everything that needs it
+ * (the store, the menu, the profile page). status 0 = offline / network error.
+ */
+export function fetchMe(): Promise<{ status: number; me: Me | null }> {
+  meReq ??= (async () => {
+    try {
+      let r = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
+      if (r.status === 401 && (await refreshSession())) r = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
+      return { status: r.status, me: r.ok ? ((await r.json()) as Me) : null };
+    } catch {
+      meReq = null; // offline: let a later call try again
+      return { status: 0, me: null };
+    }
+  })();
+  return meReq;
+}
+
+/** Which account this device last loaded (lets the app show saved progress instantly). */
+export const DEVICE_USER_KEY = "dsa-uid";
+/** Call on sign-in and sign-out so the next load never shows the previous person's progress. */
+export function forgetDeviceUser() {
+  try {
+    localStorage.removeItem(DEVICE_USER_KEY);
+  } catch {
+    /* private mode */
+  }
+}

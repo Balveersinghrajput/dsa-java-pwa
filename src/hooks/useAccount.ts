@@ -1,17 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { fetchMe, forgetDeviceUser, toLogin, type Me } from "@/lib/api";
 
-export interface Account {
-  id: string;
-  role: "admin" | "user";
-  name: string;
-  email: string;
-  accessExpires: number;
-  sessionExpires: number | null;
-  since: number | null;
-}
+export type Account = Me;
 
 let cache: Account | null = null;
 
@@ -20,16 +12,14 @@ export function useAccount() {
   const [account, setAccount] = useState<Account | null>(cache);
   useEffect(() => {
     let alive = true;
-    api("/api/auth/me", { cache: "no-store" })
-      .then(async (r) => {
-        if (r.ok && alive) {
-          cache = await r.json();
-          setAccount(cache);
-        }
-      })
-      .catch(() => {
-        /* offline: keep cached value */
-      });
+    void fetchMe().then(({ status, me }) => {
+      if (!alive) return;
+      if (me) {
+        cache = me;
+        setAccount(me);
+      } else if (status === 401) toLogin(); // session ended (refresh already failed)
+      // status 0 = offline: keep the cached value
+    });
     return () => {
       alive = false;
     };
@@ -40,5 +30,6 @@ export function useAccount() {
 export async function signOut() {
   await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
   cache = null;
+  forgetDeviceUser();
   location.href = "/login";
 }

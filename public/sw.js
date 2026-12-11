@@ -1,6 +1,6 @@
 // Offline-first service worker for DSA in Java.
 // Bump VERSION on each deploy so clients pick up the new build.
-const VERSION = "v5";
+const VERSION = "v6";
 const PAGES = `dsa-pages-${VERSION}`;
 const STATIC = `dsa-static-${VERSION}`;
 const MEDIA = `dsa-media-${VERSION}`;
@@ -53,19 +53,39 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin === self.location.origin && url.pathname.startsWith("/api/")) return; // never cache code execution
 
-  // Pages: network first, fall back to cache, then to the dashboard shell.
+  // Pages: network first. On a slow connection, use the saved copy after 4 s (the network
+  // answer still refreshes the saved copy for next time). Offline: saved copy, then the dashboard.
   if (request.mode === "navigate") {
+    const network = fetch(request).then((res) => {
+      // Only cache real app pages: not redirects (e.g. to /login) and not the auth screens.
+      if (res.ok && !res.redirected && res.type === "basic" && !["/login", "/forgot", "/reset", "/signup"].includes(url.pathname)) {
+        const copy = res.clone();
+        caches.open(PAGES).then((c) => c.put(url.pathname, copy));
+      }
+      return res;
+    });
+    const saved = () => caches.match(url.pathname, { ignoreSearch: true });
+    event.waitUntil(network.catch(() => {}));
     event.respondWith(
-      fetch(request)
-        .then((res) => {
-          // Only cache real app pages: not redirects (e.g. to /login) and not the auth screens.
-          if (res.ok && !res.redirected && res.type === "basic" && !["/login", "/forgot", "/reset"].includes(url.pathname)) {
-            const copy = res.clone();
-            caches.open(PAGES).then((c) => c.put(url.pathname, copy));
+      new Promise((resolve) => {
+        let done = false;
+        const finish = (res) => {
+          if (!done && res) {
+            done = true;
+            resolve(res);
           }
-          return res;
-        })
-        .catch(async () => (await caches.match(url.pathname, { ignoreSearch: true })) || (await caches.match("/")) || Response.error()),
+        };
+        const slow = setTimeout(async () => finish(await saved()), 4000);
+        network
+          .then((res) => {
+            clearTimeout(slow);
+            finish(res);
+          })
+          .catch(async () => {
+            clearTimeout(slow);
+            finish((await saved()) || (await caches.match("/")) || Response.error());
+          });
+      }),
     );
     return;
   }

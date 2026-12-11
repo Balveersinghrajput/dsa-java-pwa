@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Eye, Loader2, UserPlus } from "lucide-react";
 import { Alert, AuthCard, PasswordInput, PasswordRules, field, post } from "@/components/auth/ui";
+import { forgetDeviceUser } from "@/lib/api";
 
 function Signup() {
   const code = useSearchParams().get("code") ?? "";
@@ -33,6 +34,7 @@ function Signup() {
     setError(null);
     try {
       await post("/api/auth/signup", { code, name, email, password });
+      forgetDeviceUser();
       window.location.replace("/"); // full load so the app opens with the new account
     } catch (err) {
       setError((err as Error).message);

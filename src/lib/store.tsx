@@ -8,7 +8,7 @@ import { derive, type Derived } from "./derive";
 import { applyPlanConfig, planKeysFor, type PlanConfig } from "@/data/curriculum";
 import { remapDays } from "./planRemap";
 import { readChangedAt, setSyncUser, useServerSync, writeChangedAt } from "./sync";
-import { refreshSession } from "./api";
+import { DEVICE_USER_KEY, fetchMe } from "./api";
 
 const LEGACY_KEY = "dsa-java-progress-v1";
 
@@ -89,52 +89,53 @@ export function normalise(raw: unknown): AppState {
 }
 
 const PUBLIC = ["/login", "/forgot", "/reset", "/signup"];
-const UID_KEY = "dsa-uid";
 
 /** Local storage keys per account, so people sharing a device never see each other's data. */
 const keysFor = (uid: string) =>
   uid === "admin" ? { idb: "state", backup: "dsa-java-state" } : { idb: `state:${uid}`, backup: `dsa-java-state:${uid}` };
 
-/** Who is signed in on this device (falls back to the last known account when offline). */
-async function whoAmI(): Promise<{ id: string; name: string } | null> {
+const lastDeviceUser = () => {
   try {
-    let r = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
-    if (r.status === 401 && (await refreshSession())) r = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
-    if (r.ok) {
-      const me = (await r.json()) as { id: string; name: string };
-      localStorage.setItem(UID_KEY, me.id);
-      return me;
-    }
+    return localStorage.getItem(DEVICE_USER_KEY);
   } catch {
-    /* offline */
+    return null;
   }
-  const last = globalThis.localStorage?.getItem(UID_KEY);
-  return last ? { id: last, name: "" } : null;
+};
+
+/** Who is signed in, from the server. `confirmed` is false when offline (we then trust the last account). */
+async function whoAmI(): Promise<{ id: string; name: string; confirmed: boolean } | null> {
+  const { me } = await fetchMe();
+  if (me) {
+    try {
+      localStorage.setItem(DEVICE_USER_KEY, me.id);
+    } catch {
+      /* private mode */
+    }
+    return { id: me.id, name: me.name, confirmed: true };
+  }
+  const last = lastDeviceUser();
+  return last ? { id: last, name: "", confirmed: false } : null;
 }
 
-async function load(): Promise<{ uid: string; state: AppState } | null> {
-  // Sign-in pages don't use progress; loading nothing also means nothing gets saved there.
-  if (PUBLIC.includes(location.pathname)) return null;
-  const me = await whoAmI();
-  const uid = me?.id ?? "admin";
+/** This device's saved progress for one account (IndexedDB, then the localStorage copy). */
+async function readLocal(uid: string, name: string): Promise<AppState> {
   const k = keysFor(uid);
-  const fresh = () => ({ ...freshState(), name: me?.name || "Learner" });
   try {
     const saved = await idbGet<AppState>(k.idb);
-    if (saved) return { uid, state: normalise(saved) };
+    if (saved) return normalise(saved);
   } catch {
     /* IndexedDB blocked: fall back to localStorage below */
   }
   try {
     const backup = localStorage.getItem(k.backup);
-    if (backup) return { uid, state: normalise(JSON.parse(backup)) };
+    if (backup) return normalise(JSON.parse(backup));
     // Data saved before accounts existed belongs to the owner.
     const legacy = uid === "admin" ? localStorage.getItem(LEGACY_KEY) : null;
-    if (legacy) return { uid, state: normalise(JSON.parse(legacy)) };
+    if (legacy) return normalise(JSON.parse(legacy));
   } catch {
     /* ignore */
   }
-  return { uid, state: fresh() };
+  return { ...freshState(), name: name || "Learner" };
 }
 
 const toggle = <T,>(list: T[], item: T) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
@@ -149,15 +150,43 @@ function useStoreValue() {
   const changedAt = useRef(0);
   const uid = useRef("admin");
 
+  // Sync only starts once we know whose progress this is (never upload one account's data to another).
+  const [verified, setVerified] = useState(false);
+
   useEffect(() => {
-    load().then((r) => {
-      if (!r) return;
-      const { uid: id, state: loaded } = r;
+    // Sign-in pages don't use progress; loading nothing also means nothing gets saved there.
+    if (PUBLIC.includes(location.pathname)) return;
+    let alive = true;
+    const show = async (id: string, name: string) => {
+      const loaded = await readLocal(id, name);
+      if (!alive) return;
       uid.current = id;
       setSyncUser(id);
       changedAt.current = readChangedAt();
       setState(loaded);
-    });
+    };
+    void (async () => {
+      const last = lastDeviceUser();
+      if (last) {
+        // Fast path: show this device's saved progress right away and confirm the account
+        // in the background (the server is far away; the progress is already here).
+        const shown = show(last, "");
+        const me = await whoAmI();
+        await shown;
+        if (!alive) return;
+        // Someone else is signed in now: start again with their progress.
+        if (me?.confirmed && me.id !== last) return location.reload();
+        setVerified(true);
+      } else {
+        // First load after signing in: ask the server who this is before showing anything.
+        const me = await whoAmI();
+        await show(me?.id ?? "admin", me?.name ?? "");
+        if (alive) setVerified(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const adopt = useCallback((s: unknown, at: number) => {
@@ -165,7 +194,7 @@ function useStoreValue() {
     writeChangedAt(at);
     setState(normalise(s));
   }, []);
-  const sync = useServerSync(state, changedAt, adopt);
+  const sync = useServerSync(verified ? state : null, changedAt, adopt);
 
   const touch = useCallback(() => {
     // Strictly increasing, so two changes in the same millisecond still count.
@@ -177,8 +206,8 @@ function useStoreValue() {
   useEffect(() => {
     if (!state) return;
     if (timer.current) clearTimeout(timer.current);
+    const k = keysFor(uid.current); // the account this state belongs to, fixed now
     timer.current = setTimeout(() => {
-      const k = keysFor(uid.current);
       idbSet(k.idb, state)
         .then(() => setSaveError(false))
         .catch(() => {

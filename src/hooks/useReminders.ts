@@ -54,13 +54,19 @@ export function useNotificationClicks() {
   }, []);
 }
 
-/** Keeps this device registered for server reminders (refreshes the subscription and time zone). */
+const PUSH_CHECKED = "dsa-push-checked";
+
+/** Keeps this device registered for server reminders (refreshes the subscription and time zone once a day). */
 export function usePushRegistration() {
   const { state } = useStore();
   const enabled = state?.reminder.enabled ?? false;
   useEffect(() => {
     if (!enabled || typeof Notification === "undefined" || Notification.permission !== "granted") return;
-    const t = setTimeout(() => void registerPush(), 3000); // after the page has settled
+    const today = new Date().toDateString();
+    if (localStorage.getItem(PUSH_CHECKED) === today && pushActive()) return; // already refreshed today
+    const t = setTimeout(async () => {
+      if ((await registerPush()) === null) localStorage.setItem(PUSH_CHECKED, today);
+    }, 3000); // after the page has settled
     return () => clearTimeout(t);
   }, [enabled]);
 }

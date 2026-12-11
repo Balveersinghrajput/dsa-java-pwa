@@ -47,6 +47,25 @@ function issueAccess(uid: string, role: Role, email: string, sid: string, v: num
   return sign({ typ: "access", uid, role, sub: email, sid, v, exp: Date.now() + ACCESS_TTL * 1000 } satisfies AccessClaims);
 }
 
+/**
+ * Fast check for the middleware: signature and expiry only, no database.
+ * Pages are static shells with no private data, so this is enough to decide
+ * "show the page or send to sign-in". Every API route that reads or changes
+ * data still calls verifyAccess (full check: session, password version, disabled).
+ */
+export function readAccessToken(token: string | undefined): AccessClaims | null {
+  let c: (Omit<AccessClaims, "uid" | "role"> & { uid?: string; role?: Role }) | null;
+  try {
+    c = unsign<AccessClaims>(token);
+  } catch (e) {
+    console.error("[auth]", (e as Error).message);
+    return null;
+  }
+  if (!c || c.typ !== "access" || c.exp < Date.now()) return null;
+  const uid = c.uid ?? ADMIN_ID; // tokens issued before multi-user support belong to the owner
+  return { ...c, uid, role: c.role ?? (uid === ADMIN_ID ? "admin" : "user") } as AccessClaims;
+}
+
 /** Valid access token → claims. Checks signature, expiry, user (exists, not disabled, same email), password version and session. */
 export async function verifyAccess(token: string | undefined): Promise<AccessClaims | null> {
   let c: (Omit<AccessClaims, "uid" | "role"> & { uid?: string; role?: Role }) | null;

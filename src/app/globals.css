@@ -215,6 +215,8 @@ button:disabled { cursor: not-allowed; }
 
 /* ---------- printing (revision sheets) ---------- */
 .rev-cols { columns: 2 300px; column-gap: 28px; }
+/* On screen, sheets below the fold are skipped until you scroll to them (19 sheets = thousands of elements). */
+.rev-sheet { content-visibility: auto; contain-intrinsic-size: auto 1600px; }
 .rev-topic { break-inside: avoid; }
 @media print {
   @page { size: A4; margin: 12mm; }
@@ -225,7 +227,7 @@ button:disabled { cursor: not-allowed; }
   aside, nav, header.sticky, .print-hide, [data-print-hide] { display: none !important; }
   main { padding: 0 !important; }
   main, .page, .page * { animation: none !important; transition: none !important; }
-  .rev-sheet { border: 0 !important; box-shadow: none !important; padding: 0 !important; border-radius: 0 !important; break-after: page; }
+  .rev-sheet { content-visibility: visible; border: 0 !important; box-shadow: none !important; padding: 0 !important; border-radius: 0 !important; break-after: page; }
   .rev-sheet:last-child { break-after: auto; }
   .rev-cols { column-gap: 8mm; }
   .rev-sheet h2 { font-size: 18pt; }

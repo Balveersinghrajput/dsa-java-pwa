@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getUser } from "@/lib/server/session";
 
 /**
  * Server-side Java execution through a Judge0-compatible API.
@@ -73,6 +74,7 @@ async function execute(source: string, stdin: string): Promise<RunResult> {
 }
 
 export async function POST(req: NextRequest) {
+  if (!(await getUser())) return NextResponse.json({ error: "Please sign in.", code: "unauthenticated" }, { status: 401 });
   let body: { source?: unknown; stdin?: unknown; tests?: unknown };
   try {
     body = await req.json();

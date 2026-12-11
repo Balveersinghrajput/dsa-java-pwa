@@ -46,7 +46,7 @@ For regular use, point `JUDGE0_URL` at your own Judge0 instance or a RapidAPI pl
 The whole app sits behind a login page (`/login`). Every page and API needs a signed-in session, except `/login`, `/forgot` and `/reset`.
 
 - **Account:** `ADMIN_EMAIL` (or `ACCOUNT_EMAIL`) plus a scrypt password hash (`ADMIN_PASSWORD_HASH`) in `.env.local`. The plain password is never stored. To set a new one, run `node scripts/hash-password.mjs "NewPassword"`, or change it on the **Profile** page.
-- **Access token:** signed with HMAC-SHA256 and valid for 15 minutes, in an HttpOnly cookie. Middleware checks it on every request, along with the password version and that the session still exists.
+- **Access token:** signed with HMAC-SHA256 and valid for 15 minutes, in an HttpOnly cookie. Middleware checks its signature and expiry on every request (no database call, so pages stay fast). Every API route that reads or changes data also checks the password version, that the session still exists and that the account isn't disabled.
 - **Refresh token:** a random token in an HttpOnly cookie sent only to `/api/auth`. It lasts 30 days with "Keep me signed in", otherwise until the browser closes. Each use replaces it. Reusing an old token signs that device out, because it may have been stolen. Only SHA-256 hashes are stored, in `.data/account.json`.
 - **Renewal:** the app renews the access token in the background every 12 minutes, and page loads renew it silently through `/api/auth/refresh`.
 - **Profile page:** shows your email, changes your password (which signs out every other device), lists signed-in devices so you can sign them out, and has a sign-out button.

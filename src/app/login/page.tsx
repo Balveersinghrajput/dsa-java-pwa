@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { Loader2, LogIn } from "lucide-react";
 import { Alert, AuthCard, PasswordInput, field, post } from "@/components/auth/ui";
+import { forgetDeviceUser } from "@/lib/api";
 
 function Login() {
   const nextParam = useSearchParams().get("next") ?? "";
@@ -22,6 +23,7 @@ function Login() {
     setError(null);
     try {
       await post("/api/auth/login", { email, password, remember });
+      forgetDeviceUser(); // the next load checks who signed in before showing any progress
       window.location.replace(next); // full load so every page sees the new session
     } catch (err) {
       setError((err as Error).message);
