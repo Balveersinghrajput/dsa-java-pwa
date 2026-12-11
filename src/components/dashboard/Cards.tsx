@@ -27,7 +27,7 @@ import {
   Library,
 } from "lucide-react";
 import { phases, plan, totalProblems } from "@/data/curriculum";
-import { getContent } from "@/data/content";
+import { useContent } from "@/data/content/lazy";
 import { videos } from "@/data/videos";
 import { quickResources } from "@/data/resources";
 import { toISODate } from "@/lib/schedule";
@@ -167,7 +167,7 @@ function SickLeaveBar({ d }: { d: Derived }) {
 export function TodayTopic({ d }: { d: Derived }) {
   const { state } = useAppState();
   const day = plan[d.focus - 1];
-  const content = getContent(day.topic.id);
+  const content = useContent()?.getContent(day.topic.id); // summary appears once lesson text has loaded
   const done = state.tasks[d.focus] ?? [];
   const pct = d.done.has(d.focus) ? 100 : Math.round((TASKS.filter((t) => done.includes(t.id)).reduce((a, t) => a + state.schedule[t.id], 0) / d.dayMinutes) * 100);
   const tabs = [
@@ -254,7 +254,7 @@ export function Recommended({ d }: { d: Derived }) {
   const visual = day.topic.resources.find((r) => r.kind === "web" && /visualgo|cp-algorithms/.test(r.url));
   const rows = [
     video && { key: "yt", icon: <YouTubeIcon className="h-6 w-6" />, kind: "YouTube", text: video.title, href: `/resources/videos/${video.id}`, external: false },
-    getContent(day.topic.id) && { key: "ar", icon: <FileText className="h-[18px] w-[18px] text-primary" />, kind: "Article", text: `${day.topic.title} — complete guide`, href: `/resources/articles/${day.topic.id}`, external: false },
+    !day.topic.custom && { key: "ar", icon: <FileText className="h-[18px] w-[18px] text-primary" />, kind: "Article", text: `${day.topic.title} — complete guide`, href: `/resources/articles/${day.topic.id}`, external: false },
     {
       key: "vi",
       icon: <Workflow className="h-[18px] w-[18px] text-[#9333ea]" />,

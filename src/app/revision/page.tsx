@@ -4,7 +4,7 @@ import { Suspense, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckSquare2, Printer, Square } from "lucide-react";
 import { phases, plan } from "@/data/curriculum";
-import { getContent } from "@/data/content";
+import { useContent } from "@/data/content/lazy";
 import { useAppState } from "@/lib/store";
 import { Button, PageHeader } from "@/components/ui";
 import Select from "@/components/ui/Select";
@@ -29,6 +29,8 @@ function Revision() {
   const sel = params.get("phase") ?? "all";
   const shown = sel === "all" ? phases : phases.filter((p) => String(p.id) === sel);
   const solved = useMemo(() => new Set(state.solved), [state.solved]);
+  const lessons = useContent();
+  const getContent = (id: string) => lessons?.getContent(id);
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -37,7 +39,7 @@ function Revision() {
           title="Revision sheets"
           subtitle="One printable page per phase: key points, complexities, must-solve problems and your notes. Print or save as PDF."
           action={
-            <Button onClick={() => window.print()}>
+            <Button onClick={() => window.print()} disabled={!lessons}>
               <Printer className="h-4 w-4" /> Print {sel === "all" ? `all ${phases.length} phases` : "this phase"}
             </Button>
           }

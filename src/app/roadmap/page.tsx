@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Flag, Lock, Settings2 } from "lucide-react";
 import { phases, plan } from "@/data/curriculum";
-import { getContent } from "@/data/content";
+import { useContent } from "@/data/content/lazy";
 import { fmtShort, fmtMinutes } from "@/lib/schedule";
 import { phaseLevel, useDerived } from "@/lib/derive";
 import { useAppState } from "@/lib/store";
@@ -17,6 +17,7 @@ export default function RoadmapPage() {
   const d = useDerived();
   const currentPhase = plan[d.focus - 1].phase.id;
   const [open, setOpen] = useState<Set<number>>(() => new Set([currentPhase]));
+  const lessons = useContent(); // topic summaries load in the background
 
   useEffect(() => {
     const m = /^#phase-(\d+)$/.exec(window.location.hash);
@@ -78,7 +79,7 @@ export default function RoadmapPage() {
                     <div className="space-y-4 border-t border-line p-4 sm:p-5">
                       {ph.topics.map((t) => {
                         const tdays = days.filter((x) => x.topic.id === t.id);
-                        const c = getContent(t.id);
+                        const c = lessons?.getContent(t.id);
                         return (
                           <div key={t.id}>
                             <div className="flex flex-wrap items-baseline justify-between gap-2">

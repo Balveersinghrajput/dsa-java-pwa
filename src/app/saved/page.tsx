@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Check, ChevronDown, Code2, Copy, CopyPlus, Download, ExternalLink, FileCode2, LayoutList, Pencil, Play, Plus, Rows3, Search, Star, Trash2 } from "lucide-react";
 import { useAppState } from "@/lib/store";
 import { downloadText } from "@/lib/download";
+import { toISODate } from "@/lib/schedule";
 import { categoryTone } from "@/data/categories";
 import { highlightJava } from "@/components/lessons/CodeBlock";
 import { Badge, Button, EmptyState, Modal, PageHeader, cardCls, st } from "@/components/ui";
@@ -86,7 +87,7 @@ export default function SavedPage() {
         "",
       ]),
     ].join("\n");
-    downloadText(`saved-problems-${new Date().toISOString().slice(0, 10)}.md`, md, "text/markdown;charset=utf-8");
+    downloadText(`saved-problems-${toISODate(new Date())}.md`, md, "text/markdown;charset=utf-8");
   };
 
   const onSave = (d: ProblemDraft) => {

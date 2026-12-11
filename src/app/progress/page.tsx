@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo } from "react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import dynamic from "next/dynamic";
 import { AlertTriangle, BookOpenText, CalendarClock, CheckCircle2, Clock, Flame, Repeat, Trophy } from "lucide-react";
 import { phases, plan, totalProblems } from "@/data/curriculum";
 import { toISODate, fmtShort } from "@/lib/schedule";
@@ -10,8 +10,11 @@ import { hm, REVISION_GAPS, useDerived } from "@/lib/derive";
 import { useAppState } from "@/lib/store";
 import { Bar as ProgressBar, Button, Card, CardHeader, EmptyState, PageHeader, cardCls, st, useCountUp } from "@/components/ui";
 
-const tip = { background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 12, fontSize: 12, color: "var(--ink)" };
-const axis = { fontSize: 11, fill: "var(--muted)" };
+// Charts load after the page's numbers are on screen (the chart library is the app's biggest download).
+const chartLoading = () => <div className="skeleton h-full w-full rounded-xl" />;
+const DailyHoursChart = dynamic(() => import("@/components/progress/Charts").then((m) => m.DailyHoursChart), { ssr: false, loading: chartLoading });
+const WeeklyChart = dynamic(() => import("@/components/progress/Charts").then((m) => m.WeeklyChart), { ssr: false, loading: chartLoading });
+const DifficultyPie = dynamic(() => import("@/components/progress/Charts").then((m) => m.DifficultyPie), { ssr: false, loading: chartLoading });
 
 function Stat({ i, icon, label, value, sub }: { i: number; icon: React.ReactNode; label: string; value: string; sub: string }) {
   return (
@@ -99,34 +102,14 @@ export default function ProgressPage() {
         <Card i={5} className="p-5">
           <CardHeader title="Daily study hours" action={<span className="text-[12px] text-muted">Last 14 days</span>} />
           <div className="mt-4 h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={daily} margin={{ left: -20, right: 4 }}>
-                <CartesianGrid stroke="var(--line)" vertical={false} />
-                <XAxis dataKey="day" tick={axis} interval={1} tickLine={false} axisLine={false} />
-                <YAxis tick={axis} tickLine={false} axisLine={false} allowDecimals />
-                <Tooltip contentStyle={tip} cursor={{ fill: "var(--primary-soft)" }} formatter={(v) => [`${v} h`, "Studied"]} />
-                <Bar dataKey="hours" fill="var(--primary)" radius={[6, 6, 0, 0]} maxBarSize={28} isAnimationActive={false} />
-              </BarChart>
-            </ResponsiveContainer>
+            <DailyHoursChart data={daily} />
           </div>
         </Card>
 
         <Card i={6} className="p-5">
           <CardHeader title="Weekly activity" action={<span className="text-[12px] text-muted">Last 12 weeks</span>} />
           <div className="mt-4 h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={weekly} margin={{ left: -20, right: 4 }}>
-                <defs>
-                  <linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#4f46e5" stopOpacity={0.35} /><stop offset="1" stopColor="#4f46e5" stopOpacity={0} /></linearGradient>
-                </defs>
-                <CartesianGrid stroke="var(--line)" vertical={false} />
-                <XAxis dataKey="week" tick={axis} tickLine={false} axisLine={false} interval={2} />
-                <YAxis tick={axis} tickLine={false} axisLine={false} allowDecimals={false} />
-                <Tooltip contentStyle={tip} />
-                <Area type="monotone" dataKey="lessons" name="Lessons" stroke="#4f46e5" strokeWidth={2.5} fill="url(#gl)" isAnimationActive={false} />
-                <Area type="monotone" dataKey="solved" name="Problems solved" stroke="#a5b4fc" strokeWidth={2} fill="transparent" isAnimationActive={false} />
-              </AreaChart>
-            </ResponsiveContainer>
+            <WeeklyChart data={weekly} />
           </div>
         </Card>
 
@@ -155,14 +138,7 @@ export default function ProgressPage() {
           <CardHeader title="Solved by difficulty" />
           <div className="mt-2 flex flex-col items-center gap-4 sm:flex-row">
             <div className="h-44 w-44 flex-none">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={diff.map((x) => ({ name: x.name, value: x.solved || 0.0001 }))} dataKey="value" innerRadius={52} outerRadius={78} paddingAngle={3} stroke="none" isAnimationActive={false}>
-                    {diff.map((_, k) => <Cell key={k} fill={diffColors[k]} />)}
-                  </Pie>
-                  <Tooltip contentStyle={tip} formatter={(v) => [Math.round(Number(v)), "Solved"]} />
-                </PieChart>
-              </ResponsiveContainer>
+              <DifficultyPie data={diff} colors={diffColors} />
             </div>
             <div className="w-full space-y-3">
               {diff.map((x, k) => (
