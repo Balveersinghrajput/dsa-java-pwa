@@ -1,7 +1,7 @@
 "use client";
 
 import { notify } from "@/lib/notify";
-import { pushActive, registerPush } from "@/lib/push";
+import { registerPush } from "@/lib/push";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, CalendarClock, Database, Download, Monitor, Moon, Smartphone, Sun, Trash2, Upload, User, WifiOff } from "lucide-react";
@@ -174,12 +174,33 @@ export default function SettingsPage() {
   const file = useRef<HTMLInputElement>(null);
   const [confirm, setConfirm] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [pushOk, setPushOk] = useState(false);
-  const [pushMsg, setPushMsg] = useState<string | null>(null);
+  // What the reminder switch says under it: checking / this phone is set / off / what's wrong.
+  const [push, setPush] = useState<{ kind: "checking" | "ok" | "off" } | { kind: "error"; text: string } | null>(null);
+  const justTurnedOn = useRef(false);
   const [online, setOnline] = useState(true);
 
+  // Whenever reminders are on, make sure THIS phone is registered with the server, and show the result.
+  // (Before, a failed background registration was silent, so reminders never came and nothing said why.)
   useEffect(() => {
-    if (typeof Notification !== "undefined" && Notification.permission === "granted" && pushActive()) setPushOk(true);
+    if (!state.reminder.enabled) return;
+    let alive = true;
+    void (async () => {
+      if (typeof Notification === "undefined") return setPush({ kind: "error", text: "This browser can't show notifications." });
+      if (Notification.permission !== "granted")
+        return setPush({ kind: "error", text: "Notifications aren't allowed for this app. Allow them (phone Settings → Apps → this app → Notifications), then turn the switch off and on." });
+      setPush({ kind: "checking" });
+      const err = await registerPush();
+      if (!alive) return;
+      setPush(err ? { kind: "error", text: err } : { kind: "ok" });
+      if (!err && justTurnedOn.current) void notify("Reminder is on ✅", "You'll get a reminder at your time on study days.", "/settings", "test");
+      justTurnedOn.current = false;
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [state.reminder.enabled]);
+
+  useEffect(() => {
     setOnline(navigator.onLine);
     const on = () => setOnline(navigator.onLine);
     window.addEventListener("online", on);
@@ -211,18 +232,13 @@ export default function SettingsPage() {
   const toggleReminder = async () => {
     if (state.reminder.enabled) {
       update((s) => ({ ...s, reminder: { ...s.reminder, enabled: false } }));
-      setPushOk(false);
-      return setPushMsg("Reminder turned off.");
+      return setPush({ kind: "off" });
     }
-    if (typeof Notification === "undefined") return setPushMsg("This browser can't show notifications.");
+    if (typeof Notification === "undefined") return setPush({ kind: "error", text: "This browser can't show notifications." });
     const p = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (p !== "granted") return setPushMsg("Notifications are blocked. Allow them for this site in your phone's browser settings, then try again.");
-    update((s) => ({ ...s, reminder: { ...s.reminder, enabled: true } }));
-    setPushMsg("Setting up…");
-    const err = await registerPush();
-    setPushOk(!err);
-    setPushMsg(err ?? `✓ Done! You'll get a notification at ${fmtTime(state.reminder.time)} every study day.`);
-    if (!err) void notify("Reminder is on ✅", `We'll remind you at ${fmtTime(state.reminder.time)}.`, "/settings", "test");
+    if (p !== "granted") return setPush({ kind: "error", text: "Notifications are blocked. Allow them for this app in your phone's settings, then try again." });
+    justTurnedOn.current = true;
+    update((s) => ({ ...s, reminder: { ...s.reminder, enabled: true } })); // the check above registers this phone
   };
 
   return (
@@ -294,7 +310,14 @@ export default function SettingsPage() {
               </button>
             </div>
           </Row>
-          {pushMsg && <p className={`pb-3 text-[12.5px] ${pushOk ? "text-green" : "text-amber"}`} role="status">{pushMsg}</p>}
+          {push && (
+            <p className={`pb-3 text-[12.5px] ${push.kind === "ok" ? "text-green" : push.kind === "error" ? "text-amber" : "text-muted"}`} role="status">
+              {push.kind === "checking" && "Checking this phone…"}
+              {push.kind === "ok" && `✓ This phone is set: a reminder at ${fmtTime(state.reminder.time)} on study days, even when the app is closed.`}
+              {push.kind === "off" && "Reminder is off."}
+              {push.kind === "error" && push.text}
+            </p>
+          )}
         </Card>
 
         <Card i={5} className="px-5 py-2">

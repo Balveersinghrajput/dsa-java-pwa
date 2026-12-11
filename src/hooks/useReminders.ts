@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { useStore } from "@/lib/store";
 import { plan } from "@/data/curriculum";
 import { notify } from "@/lib/notify";
-import { pushActive, registerPush } from "@/lib/push";
+import { PUSH_CHECKED, pushActive, registerPush } from "@/lib/push";
 import { api } from "@/lib/api";
 
 /**
@@ -54,8 +54,6 @@ export function useNotificationClicks() {
   }, []);
 }
 
-const PUSH_CHECKED = "dsa-push-checked";
-
 /** Keeps this device registered for server reminders (refreshes the subscription and time zone once a day). */
 export function usePushRegistration() {
   const { state } = useStore();
@@ -64,9 +62,7 @@ export function usePushRegistration() {
     if (!enabled || typeof Notification === "undefined" || Notification.permission !== "granted") return;
     const today = new Date().toDateString();
     if (localStorage.getItem(PUSH_CHECKED) === today && pushActive()) return; // already refreshed today
-    const t = setTimeout(async () => {
-      if ((await registerPush()) === null) localStorage.setItem(PUSH_CHECKED, today);
-    }, 3000); // after the page has settled
+    const t = setTimeout(() => void registerPush(), 3000); // after the page has settled
     return () => clearTimeout(t);
   }, [enabled]);
 }
