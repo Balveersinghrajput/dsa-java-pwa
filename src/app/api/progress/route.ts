@@ -1,5 +1,5 @@
 import { kvGet, kvUpdate } from "@/lib/server/kv";
-import { progressKey, progressVersionKey } from "@/lib/server/account";
+import { progressKey, progressVersionKey, readAccount } from "@/lib/server/account";
 import { getUser, sameOrigin } from "@/lib/server/session";
 import { rateLimit } from "@/lib/server/rateLimit";
 import { body, guard, json, tooMany } from "@/lib/server/http";
@@ -19,8 +19,12 @@ export interface StoredProgress {
 async function handleGET() {
   const u = await getUser();
   if (!u) return json({ error: "Please sign in." }, 401);
-  const p = await kvGet<StoredProgress>(progressKey(u.uid)); // each user only ever sees their own record
-  return json(p ?? { state: null, updatedAt: 0, savedAt: 0 });
+  const [p, account] = await Promise.all([
+    kvGet<StoredProgress>(progressKey(u.uid)), // each user only ever sees their own record
+    readAccount(u.uid),
+  ]);
+  // With a single signed-in device there is nobody to follow, so the app checks for news less often.
+  return json({ ...(p ?? { state: null, updatedAt: 0, savedAt: 0 }), devices: account.sessions.length });
 }
 
 /**

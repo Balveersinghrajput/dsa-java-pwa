@@ -5,6 +5,7 @@ import { refreshSession } from "./api";
 import { learnClock } from "./clock";
 import { idbGet, idbSet } from "./db";
 import { mergeStates, sameState } from "./merge";
+import { BUILD, updateIfNewer } from "./version";
 import type { AppState } from "@/types";
 
 /**
@@ -26,8 +27,9 @@ const META = "dsa-sync-changed-at";
 const PUBLIC = ["/login", "/forgot", "/reset", "/signup"];
 
 const MIN = 60_000;
-/** How long to wait between checks for news, by how long this device has been left alone. */
-const checkEvery = (idle: number) => (idle < 15 * MIN ? 5_000 : idle < 60 * MIN ? 10_000 : 30_000);
+const ACTIVE = 5 * MIN;
+/** How long to wait between checks for news: quick when you have several devices and use this one. */
+const checkEvery = (idle: number, devices: number) => (devices < 2 ? 15_000 : idle < ACTIVE ? 2_000 : idle < 60 * MIN ? 5_000 : 15_000);
 
 /** Which account this device's local data belongs to ("admin" keeps the original keys). */
 let currentUid = "admin";
@@ -54,6 +56,7 @@ async function call(url: string, init?: RequestInit) {
 interface Remote {
   state: AppState | null;
   updatedAt: number;
+  devices?: number; // signed-in devices of this account
 }
 /** The last server copy this device agreed with. */
 interface Base {
@@ -73,6 +76,7 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
   const baseLoaded = useRef(false);
   const chain = useRef<Promise<boolean>>(Promise.resolve(true)); // one sync job at a time
   const sentTimer = useRef(state?.timer); // study timer as of the last change we handled
+  const devices = useRef(2); // signed-in devices (until the server tells us)
   const lastUse = useRef(Date.now()); // last tap, key or change on this device
 
   const enabled = () => typeof location !== "undefined" && !PUBLIC.includes(location.pathname);
@@ -156,6 +160,7 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
       if (!res.ok) throw new Error(String(res.status));
       const remote = (await res.json()) as Remote;
       ready.current = true;
+      devices.current = remote.devices ?? 2;
       const local = latest.current;
       if (!local) return;
       const b = base.current;
@@ -215,7 +220,7 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
     let fails = 0;
     let seen = -1; // last version we fetched
     const idle = () => Date.now() - lastUse.current;
-    const plan = (ms = Math.min(MIN, checkEvery(idle()) * 2 ** fails)) => {
+    const plan = (ms = Math.min(MIN, checkEvery(idle(), devices.current) * 2 ** fails)) => {
       clearTimeout(next);
       if (!stopped) next = setTimeout(check, ms);
     };
@@ -228,13 +233,15 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
           const sent = Date.now();
           const res = await call("/api/progress/live");
           if (!res.ok) throw new Error(String(res.status));
-          const { v, now } = (await res.json()) as { v: number; now: number };
+          const { v, now, build } = (await res.json()) as { v: number; now: number; build?: string };
           learnClock(now, sent, Date.now());
           await chain.current; // our own save may be the news
           if (v !== (base.current?.updatedAt ?? 0) && v !== seen) {
             if (!(await pull())) throw new Error("sync failed");
             seen = v;
           }
+          // A newer version of the app is out: switch to it once everything here is saved.
+          if (build !== BUILD && latest.current && sameState(latest.current, base.current?.state)) updateIfNewer(build);
         }
         fails = 0;
       } catch {
@@ -245,7 +252,7 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
       }
     };
     const onUse = () => {
-      const slow = idle() > 15 * MIN;
+      const slow = idle() > ACTIVE;
       lastUse.current = Date.now();
       if (slow) plan(0); // back at this device: catch up now
     };

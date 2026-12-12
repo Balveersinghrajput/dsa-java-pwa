@@ -11,6 +11,7 @@ import { useAccount, signOut } from "@/hooks/useAccount";
 import { Button, Card, Ring, cardCls, st } from "@/components/ui";
 import { Alert, PasswordInput, PasswordRules } from "@/components/auth/ui";
 import { apiJson } from "@/lib/api";
+import { BUILD } from "@/lib/version";
 import { InitialAvatar } from "@/components/shell/bits";
 
 const fmt = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
@@ -258,6 +259,7 @@ function SyncCard() {
             {label[sync.status]}
             {sync.lastSynced && sync.status === "synced" ? ` · ${new Date(sync.lastSynced).toLocaleTimeString(undefined, { timeStyle: "short" })}` : ""}
           </p>
+          <p className="text-[11.5px] text-muted">App version {BUILD}</p>
         </div>
         <Button variant="outline" size="sm" className="w-full sm:w-auto" onClick={() => void sync.syncNow()} disabled={sync.status === "syncing"}>
           <RefreshCw className={`h-4 w-4 ${sync.status === "syncing" ? "animate-spin" : ""}`} /> Sync now

@@ -6,6 +6,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Allows a separate build folder (e.g. NEXT_DIST_DIR=.next-build) while `next dev` uses .next.
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  // Lets open apps notice that a newer version was deployed (see lib/version.ts).
+  env: { NEXT_PUBLIC_BUILD: (process.env.VERCEL_GIT_COMMIT_SHA || process.env.APP_BUILD || "dev").slice(0, 7) },
   images: { unoptimized: true },
   // Hide the Next.js dev badge (it covered the Home tab on phones).
   devIndicators: false,

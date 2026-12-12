@@ -82,7 +82,7 @@ The daily reminder is sent by the server at each learner's chosen time, in their
 
 ## Study timer
 
-The **Study Time** card on the dashboard has three buttons. **Start** begins timing and **Stop** pauses it; press Start again to resume. **End day** adds the session to your study log. The timer keeps running across pages and reloads, and a small timer in the top bar shows it. It is one timer per account: Start, Stop or End day on one device takes effect on your other open devices within about 5 seconds (a closed or hidden app catches up when you open it).
+The **Study Time** card on the dashboard has three buttons. **Start** begins timing and **Stop** pauses it; press Start again to resume. **End day** adds the session to your study log. The timer keeps running across pages and reloads, and a small timer in the top bar shows it. It is one timer per account: Start, Stop or End day on one device takes effect on your other open devices within about 2 seconds (a closed or hidden app catches up when you open it).
 
 ## Catch-up lock, custom topics and split days
 
@@ -126,6 +126,6 @@ To add a topic, add it to `curriculum.ts` and give it content in `src/data/conte
 
 ## Data & offline
 
-Progress, notes, bookmarks and solutions are saved on the device first (IndexedDB), so the app works offline. They are also synced to your account on the server (`/api/progress`), about 1.5 s after each change (the timer at once) and again whenever the tab regains focus. While the app is on screen it also checks every 5 seconds whether another device saved something (`/api/progress/live`, one small Redis read), and less often when the device is left alone. If two devices changed something, both sets of changes are merged. **Profile → Cloud sync** shows the status. **Settings → Export / Import** still works for backups.
+Progress, notes, bookmarks and solutions are saved on the device first (IndexedDB), so the app works offline. They are also synced to your account on the server (`/api/progress`), about 1.5 s after each change (the timer at once) and again whenever the tab regains focus. While the app is on screen it also checks every 2 seconds whether another device saved something (`/api/progress/live`, one small Redis read), and less often when the device is left alone or is the only one signed in. The same check tells the app that a newer version was deployed; it then reloads itself at a safe moment (**Profile → Cloud sync** shows the version). If two devices changed something, both sets of changes are merged. **Profile → Cloud sync** shows the status. **Settings → Export / Import** still works for backups.
 
 **Revision sheets** (`/revision`) print one page per phase: key points, complexities, must-solve problems (ticked when solved) and your lesson notes. Use Print, then "Save as PDF". Lessons, notes and templates work offline after you visit them, or after **Settings → Download all**. Running Java and playing videos need a connection.
