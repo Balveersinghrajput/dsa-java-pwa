@@ -103,17 +103,29 @@ export async function kvSet(key: string, value: unknown): Promise<void> {
 // In-process queue per key so writes from one instance never interleave.
 const queues = new Map<string, Promise<unknown>>();
 
+/** Saves `value` only if the key has none yet. */
+export async function kvSetNew(key: string, value: unknown): Promise<void> {
+  if (usingRedis()) await redis(["SET", PREFIX + key, JSON.stringify(value), "NX"]);
+  else if ((await kvGet(key)) === null) await kvSet(key, value);
+}
+
 /**
  * Read-modify-write under a lock. Within one process writes are queued; with Redis a
  * short SET NX lock also serialises writers running in other instances.
+ * `also` saves a second small record together with it (e.g. the version number).
  */
-export function kvUpdate<T>(key: string, fallback: () => T, fn: (cur: T) => T): Promise<T> {
+export function kvUpdate<T>(key: string, fallback: () => T, fn: (cur: T) => T, also?: (next: T) => [key: string, value: unknown]): Promise<T> {
   const prev = queues.get(key) ?? Promise.resolve();
   const run = prev.then(async () => {
     const release = await lock(key);
     try {
       const next = fn((await kvGet<T>(key)) ?? fallback());
-      await kvSet(key, next);
+      const extra = also?.(next);
+      if (extra && usingRedis()) await redis(["MSET", PREFIX + key, JSON.stringify(next), PREFIX + extra[0], JSON.stringify(extra[1])]);
+      else {
+        await kvSet(key, next);
+        if (extra) await kvSet(...extra);
+      }
       return next;
     } finally {
       await release();

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { refreshSession } from "./api";
+import { learnClock } from "./clock";
 import { idbGet, idbSet } from "./db";
 import { mergeStates, sameState } from "./merge";
 import type { AppState } from "@/types";
@@ -10,8 +11,10 @@ import type { AppState } from "@/types";
  * Keeps progress in sync with the server so it follows you to every device.
  *
  *  - The device keeps working offline (IndexedDB is still the first copy).
- *  - Changes are pushed ~1.5 s later; the server copy is pulled on load, on focus
- *    and when coming back online.
+ *  - Changes are pushed ~1.5 s later (the study timer right away); the server copy is
+ *    pulled on load, on focus and when coming back online.
+ *  - While the app is on screen it also asks every few seconds whether another device
+ *    saved something, so a timer started or stopped on the phone follows on the laptop.
  *  - Each device remembers the last server copy it agreed with (the "base"). When both
  *    this device and another one changed things, the two are MERGED (see merge.ts),
  *    so work done on either device is kept. Saving tells the server which copy the
@@ -21,6 +24,10 @@ export type SyncStatus = "idle" | "syncing" | "synced" | "offline" | "signed-out
 
 const META = "dsa-sync-changed-at";
 const PUBLIC = ["/login", "/forgot", "/reset", "/signup"];
+
+const MIN = 60_000;
+/** How long to wait between checks for news, by how long this device has been left alone. */
+const checkEvery = (idle: number) => (idle < 15 * MIN ? 5_000 : idle < 60 * MIN ? 10_000 : 30_000);
 
 /** Which account this device's local data belongs to ("admin" keeps the original keys). */
 let currentUid = "admin";
@@ -64,7 +71,9 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
   latest.current = state;
   const base = useRef<Base | null>(null);
   const baseLoaded = useRef(false);
-  const chain = useRef<Promise<void>>(Promise.resolve()); // one sync job at a time
+  const chain = useRef<Promise<boolean>>(Promise.resolve(true)); // one sync job at a time
+  const sentTimer = useRef(state?.timer); // study timer as of the last change we handled
+  const lastUse = useRef(Date.now()); // last tap, key or change on this device
 
   const enabled = () => typeof location !== "undefined" && !PUBLIC.includes(location.pathname);
 
@@ -112,23 +121,28 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
       if (sameState(merged, remote.state)) return; // the server already has everything
       const again = await upload(merged, at);
       if (!again) return;
-      local = merged;
+      local = latest.current; // includes anything changed here while we were saving
       remote = again;
     }
   };
 
-  /** Runs sync jobs one after another and keeps the status line honest. */
+  /** Runs sync jobs one after another and keeps the status line honest. Resolves to whether it worked. */
   const run = (job: () => Promise<void>) => {
     chain.current = chain.current.then(async () => {
-      if (!enabled()) return;
-      if (!navigator.onLine) return setStatus("offline");
+      if (!enabled()) return false;
+      if (!navigator.onLine) {
+        setStatus("offline");
+        return false;
+      }
       setStatus("syncing");
       try {
         await job();
         setStatus("synced");
         setLastSynced(Date.now());
+        return true;
       } catch (e) {
         setStatus(e instanceof SignedOut ? "signed-out" : navigator.onLine ? "error" : "offline");
+        return false;
       }
     });
     return chain.current;
@@ -180,14 +194,78 @@ export function useServerSync(state: AppState | null, changedAt: React.RefObject
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 
-  // Push local changes (debounced).
+  // Push local changes (debounced, but Start / Stop / End day go out at once).
   useEffect(() => {
     if (!state) return;
+    lastUse.current = Date.now();
+    const pressed = state.timer !== sentTimer.current;
+    sentTimer.current = state.timer;
     if (!ready.current) return void pull(); // first pull hasn't succeeded yet (e.g. was offline)
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void push(), 1500);
+    timer.current = setTimeout(() => void push(), pressed ? 0 : 1500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
+
+  // Follow the other devices while the app is on screen.
+  useEffect(() => {
+    if (!loaded) return;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let busy = false;
+    let fails = 0;
+    let seen = -1; // last version we fetched
+    const idle = () => Date.now() - lastUse.current;
+    const plan = (ms = Math.min(MIN, checkEvery(idle()) * 2 ** fails)) => {
+      clearTimeout(next);
+      if (!stopped) next = setTimeout(check, ms);
+    };
+    const check = async () => {
+      if (busy || document.visibilityState !== "visible") return; // becoming visible starts it again
+      busy = true;
+      try {
+        if (navigator.onLine && enabled()) {
+          if (!ready.current && !(await pull())) throw new Error("first sync failed");
+          const sent = Date.now();
+          const res = await call("/api/progress/live");
+          if (!res.ok) throw new Error(String(res.status));
+          const { v, now } = (await res.json()) as { v: number; now: number };
+          learnClock(now, sent, Date.now());
+          await chain.current; // our own save may be the news
+          if (v !== (base.current?.updatedAt ?? 0) && v !== seen) {
+            if (!(await pull())) throw new Error("sync failed");
+            seen = v;
+          }
+        }
+        fails = 0;
+      } catch {
+        fails = Math.min(fails + 1, 4); // offline or signed out: ask less and less often
+      } finally {
+        busy = false;
+        plan();
+      }
+    };
+    const onUse = () => {
+      const slow = idle() > 15 * MIN;
+      lastUse.current = Date.now();
+      if (slow) plan(0); // back at this device: catch up now
+    };
+    const onVis = () => {
+      if (document.visibilityState !== "visible") return clearTimeout(next);
+      lastUse.current = Date.now();
+      plan();
+    };
+    plan(0);
+    const events = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
+    for (const e of events) window.addEventListener(e, onUse, { passive: true });
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stopped = true;
+      clearTimeout(next);
+      for (const e of events) window.removeEventListener(e, onUse);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
 
   // Pull when the tab comes back; push right away when it's hidden or closed.
   useEffect(() => {

@@ -30,6 +30,9 @@ function fakeRedis() {
         data.set(key, a[0]);
         return "OK";
       }
+      case "MSET":
+        for (let i = 1; i < cmd.length; i += 2) data.set(String(cmd[i]), String(cmd[i + 1]));
+        return "OK";
       case "DEL":
         return data.delete(key) ? 1 : 0;
       case "EVAL": {
@@ -138,6 +141,21 @@ describe("Upstash Redis storage", () => {
     expect(await verifyAccess("bogus")).toBeNull();
   });
 
+  it("saves the progress and its version together, and fills in a missing version", async () => {
+    process.env.UPSTASH_REDIS_REST_URL = "https://fake.upstash.io";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "tok";
+    const r = fakeRedis();
+    vi.stubGlobal("fetch", r.fetchMock);
+    const kv = await import("@/lib/server/kv");
+    await kv.kvUpdate<{ updatedAt: number }>("progress", () => ({ updatedAt: 0 }), () => ({ updatedAt: 7 }), (p) => ["progress-v", p.updatedAt]);
+    expect(await kv.kvGet("progress")).toEqual({ updatedAt: 7 });
+    expect(await kv.kvGet("progress-v")).toBe(7);
+    await kv.kvSetNew("progress-v", 3); // never replaces a newer one
+    expect(await kv.kvGet("progress-v")).toBe(7);
+    await kv.kvSetNew("progress-v:u_1", 3);
+    expect(await kv.kvGet("progress-v:u_1")).toBe(3);
+  });
+
   it("shares rate limits through Redis", async () => {
     process.env.UPSTASH_REDIS_REST_URL = "https://fake.upstash.io/";
     process.env.UPSTASH_REDIS_REST_TOKEN = "tok";
@@ -187,6 +205,27 @@ describe("progress sync API", () => {
     // After merging on top of the phone's copy (base 100), the save goes through.
     expect((await PUT(put({ state: { doneDays: [1], notes: { x: 1 } }, updatedAt: 501, baseUpdatedAt: 100 }))).status).toBe(200);
     expect(await (await GET()).json()).toMatchObject({ state: { doneDays: [1], notes: { x: 1 } }, updatedAt: 501 });
+  });
+
+  it("tells other devices that something was saved", async () => {
+    const { PUT } = await route();
+    const { sign } = await import("@/lib/server/crypto");
+    let token: string | undefined = sign({ typ: "access", sub: "tester@example.test", sid: "s1", v: 1, exp: Date.now() + 60_000 });
+    vi.doMock("next/headers", () => ({ cookies: async () => ({ get: () => (token ? { value: token } : undefined) }) }));
+    const live = await import("@/app/api/progress/live/route");
+    const news = async () => (await (await live.GET()).json()) as { v: number; now: number };
+
+    expect((await news()).v).toBe(0);
+    await PUT(put({ state: { doneDays: [1] }, updatedAt: 100, baseUpdatedAt: 0 }));
+    expect((await news()).v).toBe(100);
+    await PUT(put({ state: { doneDays: [] }, updatedAt: 300, baseUpdatedAt: 0 })); // refused: nothing new
+    expect((await news()).v).toBe(100);
+    await PUT(put({ state: { doneDays: [1, 2] }, updatedAt: 200, baseUpdatedAt: 100 }));
+    const n = await news();
+    expect(n.v).toBe(200);
+    expect(Math.abs(n.now - Date.now())).toBeLessThan(2000);
+    token = undefined;
+    expect((await live.GET()).status).toBe(401);
   });
 
   it("validates input", async () => {

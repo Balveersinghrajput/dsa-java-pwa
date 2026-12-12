@@ -52,6 +52,8 @@ export interface UserInfo {
 
 export const accountKey = (uid: string) => (uid === ADMIN_ID ? "account" : `account:${uid}`);
 export const progressKey = (uid: string) => (uid === ADMIN_ID ? "progress" : `progress:${uid}`);
+/** Just the progress version (its updatedAt), so devices can check for news without reading it all. */
+export const progressVersionKey = (uid: string) => (uid === ADMIN_ID ? "progress-v" : `progress-v:${uid}`);
 
 export const accountEmail = () => (process.env.ACCOUNT_EMAIL || process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 export const normEmail = (e: unknown) => String(e ?? "").trim().toLowerCase().slice(0, 254);
@@ -141,6 +143,7 @@ export async function deleteUser(uid: string) {
   await updateUsers((users) => users.filter((u) => u.id !== uid));
   await kvRemove(accountKey(uid));
   await kvRemove(progressKey(uid));
+  await kvRemove(progressVersionKey(uid));
   cache.delete(uid);
 }
 

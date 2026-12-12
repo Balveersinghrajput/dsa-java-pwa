@@ -69,6 +69,16 @@ export interface SavedProblem {
   updated: string;
 }
 
+/** The study timer shared by all devices (see lib/timer.ts). Times are server times in ms. */
+export interface StudyTimer {
+  startedAt: number | null; // set while running
+  elapsedMs: number; // time banked by earlier stops in this session
+  day: string; // YYYY-MM-DD the session counts for
+  began: number; // when the session first started; identifies it on every device
+  at: number; // last Start / Stop / End day, so the latest press wins
+  ended: { began: number; day: string; min: number }[]; // recent sessions already in studyLog
+}
+
 export interface AppState {
   version: 2;
   name: string;
@@ -93,8 +103,7 @@ export interface AppState {
   quizResults: QuizResult[];
   interviews: MockInterview[];
   reminder: { enabled: boolean; time: string };
-  /** Study timer: elapsedMs banks stopped time; startedAt is set while running. */
-  timer: { startedAt: number | null; elapsedMs: number; day: string };
+  timer: StudyTimer;
   /* ---- plan customisation (see PlanConfig in curriculum.ts) ---- */
   customPhases: { id: number; title: string; short: string }[];
   customTopics: { id: string; phaseId: number; title: string; days: number; concepts: string[] }[];

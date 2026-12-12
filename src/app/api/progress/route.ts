@@ -1,7 +1,7 @@
 import { kvGet, kvUpdate } from "@/lib/server/kv";
-import { progressKey } from "@/lib/server/account";
+import { progressKey, progressVersionKey } from "@/lib/server/account";
 import { getUser, sameOrigin } from "@/lib/server/session";
-import { limit } from "@/lib/server/rateLimit";
+import { rateLimit } from "@/lib/server/rateLimit";
 import { body, guard, json, tooMany } from "@/lib/server/http";
 
 export const runtime = "nodejs";
@@ -33,7 +33,7 @@ async function handlePUT(req: Request) {
   if (!sameOrigin(req)) return json({ error: "Bad origin." }, 403);
   const u = await getUser();
   if (!u) return json({ error: "Please sign in." }, 401);
-  const rl = await limit(`progress:${u.sid}`, 120, 60_000);
+  const rl = rateLimit(`progress:${u.sid}`, 120, 60_000); // in memory: saves are frequent, and Redis commands are limited
   if (!rl.ok) return tooMany(rl.retryAfter);
 
   const len = Number(req.headers.get("content-length") || 0);
@@ -58,7 +58,7 @@ async function handlePUT(req: Request) {
       return cur;
     }
     return { state: b.state!, updatedAt, savedAt: Date.now() };
-  });
+  }, (p) => [progressVersionKey(u.uid), p.updatedAt]);
   if (conflict) return json(conflict, 409);
   return json({ ok: true, updatedAt: saved.updatedAt, savedAt: saved.savedAt });
 }

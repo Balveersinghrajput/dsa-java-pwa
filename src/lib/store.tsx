@@ -9,6 +9,8 @@ import { applyPlanConfig, planKeysFor, type PlanConfig } from "@/data/curriculum
 import { remapDays } from "./planRemap";
 import { readChangedAt, setSyncUser, useServerSync, writeChangedAt } from "./sync";
 import { DEVICE_USER_KEY, fetchMe } from "./api";
+import { serverNow } from "./clock";
+import { endTimer, freshTimer, startTimer, stopTimer } from "./timer";
 
 const LEGACY_KEY = "dsa-java-progress-v1";
 
@@ -36,7 +38,7 @@ export const freshState = (): AppState => ({
   quizResults: [],
   interviews: [],
   reminder: { enabled: false, time: "19:00" },
-  timer: { startedAt: null, elapsedMs: 0, day: toISODate(new Date()) },
+  timer: freshTimer(toISODate(new Date())),
   customPhases: [],
   customTopics: [],
   extraConcepts: {},
@@ -137,6 +139,8 @@ async function readLocal(uid: string, name: string): Promise<AppState> {
   }
   return { ...freshState(), name: name || "Learner" };
 }
+
+const withTimer = (s: AppState, timer: AppState["timer"]): AppState => (timer === s.timer ? s : { ...s, timer });
 
 const toggle = <T,>(list: T[], item: T) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
@@ -254,20 +258,11 @@ function useStoreValue() {
           return { ...s, doneDays: toggle(s.doneDays, day), doneAt };
         }),
 
-      /* ---------- study timer ---------- */
-      startTimer: () =>
-        update((s) => (s.timer.startedAt ? s : { ...s, timer: { ...s.timer, startedAt: Date.now(), day: s.timer.elapsedMs ? s.timer.day : toISODate(new Date()) } })),
-      stopTimer: () =>
-        update((s) => (s.timer.startedAt ? { ...s, timer: { ...s.timer, startedAt: null, elapsedMs: s.timer.elapsedMs + (Date.now() - s.timer.startedAt) } } : s)),
+      /* ---------- study timer (shared by all devices, see timer.ts) ---------- */
+      startTimer: () => update((s) => withTimer(s, startTimer(s.timer, serverNow(), toISODate(new Date())))),
+      stopTimer: () => update((s) => withTimer(s, stopTimer(s.timer, serverNow()))),
       /** Ends the study day: banks the timer into the study log and resets it. */
-      endDay: () =>
-        update((s) => {
-          const ms = s.timer.elapsedMs + (s.timer.startedAt ? Date.now() - s.timer.startedAt : 0);
-          const minutes = Math.round(ms / 60000);
-          const day = s.timer.day || toISODate(new Date());
-          const studyLog = minutes > 0 ? { ...s.studyLog, [day]: (s.studyLog[day] ?? 0) + minutes } : s.studyLog;
-          return { ...s, studyLog, timer: { startedAt: null, elapsedMs: 0, day: toISODate(new Date()) } };
-        }),
+      endDay: () => update((s) => endTimer(s, serverNow(), toISODate(new Date()))),
 
       toggleTask: (day: number, task: TaskId) =>
         update((s) => ({ ...s, tasks: { ...s.tasks, [day]: toggle(s.tasks[day] ?? [], task) } })),

@@ -4,20 +4,22 @@ import { useEffect, useState } from "react";
 import { Clock, Pause, Play, Square } from "lucide-react";
 import { useAppState } from "@/lib/store";
 import { hm } from "@/lib/derive";
+import { serverNow } from "@/lib/clock";
+import { timerElapsed } from "@/lib/timer";
 import { st } from "@/components/ui";
 
 /** Live elapsed time of the study timer (ticks locally, so the app doesn't re-render every second). */
 export function useElapsed() {
   const { state } = useAppState();
-  const { startedAt, elapsedMs } = state.timer;
-  const [now, setNow] = useState(() => Date.now());
+  const { startedAt } = state.timer;
+  const [now, setNow] = useState(serverNow);
   useEffect(() => {
     if (!startedAt) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    setNow(serverNow());
+    const id = setInterval(() => setNow(serverNow()), 1000);
     return () => clearInterval(id);
   }, [startedAt]);
-  return elapsedMs + (startedAt ? Math.max(0, now - startedAt) : 0);
+  return timerElapsed(state.timer, now);
 }
 
 export const clock = (ms: number) => {

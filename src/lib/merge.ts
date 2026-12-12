@@ -1,6 +1,7 @@
-import type { AppState } from "@/types";
+import type { AppState, StudyTimer } from "@/types";
 import { planKeysFor, type PlanConfig } from "@/data/curriculum";
 import { remapDays } from "./planRemap";
+import { freshTimer, mergeStudyLog, mergeTimer } from "./timer";
 
 /**
  * Combines progress from two devices instead of keeping only the newer copy.
@@ -11,7 +12,8 @@ import { remapDays } from "./planRemap";
  *  - lists (completed days, solved problems, bookmarks…) keep what either side added
  *    and drop what either side removed;
  *  - records (notes, tasks, saved problems…) merge item by item;
- *  - study minutes logged for the same day on both devices are added up;
+ *  - study minutes logged for the same day on both devices are added up, except for a
+ *    timer session that both devices ended: that one counts once (see timer.ts);
  *  - when both sides changed the same single value, the newer edit wins
  *    (notes and saved problems by their own "updated" time, otherwise the device
  *    that changed last). An edit beats a deletion, so nothing you wrote is lost.
@@ -42,11 +44,10 @@ interface Ctx {
 }
 
 /** Fields with their own rule when both devices changed them. */
-function ruleFor(path: string[]): "counter" | "max" | "whole" | null {
+function ruleFor(path: string[]): "max" | "timer" | null {
   const [top] = path;
-  if (top === "studyLog" && path.length === 2) return "counter"; // minutes studied that day
   if (top === "videoProgress" && path.length === 2) return "max"; // how much of a video was watched
-  if (top === "timer" && path.length === 1) return "whole"; // the study timer belongs to one device at a time
+  if (top === "timer" && path.length === 1) return "timer"; // one study timer shared by all devices
   return null;
 }
 
@@ -65,13 +66,8 @@ function merge3(b: Json, l: Json, r: Json, path: string[], ctx: Ctx): Json {
   if (r === undefined) return l;
 
   const rule = ruleFor(path);
-  if (rule === "counter" && typeof l === "number" && typeof r === "number") {
-    const base = typeof b === "number" ? b : null;
-    // Each device added its own minutes on top of the base: count both. Without a base, don't double count.
-    return base === null ? Math.max(l, r) : Math.max(l, r, l + r - base);
-  }
   if (rule === "max" && typeof l === "number" && typeof r === "number") return Math.max(l, r);
-  if (rule === "whole") return ctx.preferLocal ? l : r;
+  if (rule === "timer") return mergeTimer(l as StudyTimer, r as StudyTimer, ctx.preferLocal);
 
   if (isObj(l) && isObj(r)) {
     // Notes and saved problems carry their own edit time: keep the newer one whole.
@@ -153,11 +149,12 @@ export function mergeStates(base: AppState | null, local: AppState, remote: AppS
   const keys = planKeysFor(plan);
 
   // 2) Put every copy on the same day numbering, then merge everything else.
-  const align = (s: AppState) => remapDays({ ...s, ...plan }, keysOf(s), keys);
+  // (Copies saved by an older app version may not have every field yet.)
+  const align = (s: AppState) => remapDays({ ...s, ...plan, studyLog: s.studyLog ?? {}, timer: { ...freshTimer(""), ...s.timer } }, keysOf(s), keys);
   const B = base ? align(base) : undefined;
   const L = align(local);
   const R = align(remote);
-  const merged = merge3(B, L, R, [], ctx) as AppState;
+  const merged = { ...(merge3(B, L, R, [], ctx) as AppState), studyLog: mergeStudyLog(B, L, R) };
 
   // 3) Keep related fields consistent.
   const done = new Set(merged.doneDays);
